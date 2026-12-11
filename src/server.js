@@ -1,7 +1,7 @@
 
 import "dotenv/config";
 
-import app from "./App.js";
+import app from "./app.js";
 import connectDB from "./config/db.js";
 import mongoose from "mongoose";
 
