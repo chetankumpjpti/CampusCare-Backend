@@ -19,11 +19,36 @@ import auditRoutes from "./modules/audit/audit.routes.js";
 const app = express();
 
 const isProduction = process.env.NODE_ENV === "production";
-const frontendUrl = process.env.FRONTEND_URL;
 
-if (isProduction && !frontendUrl) {
+// Render terminates TLS at its proxy, so the client protocol arrives in the
+// X-Forwarded-Proto header and Express must be told to trust that hop.
+if (isProduction) {
+  app.set("trust proxy", 1);
+}
+
+// FRONTEND_URL accepts a comma-separated list so the student frontend and the
+// admin frontend can be deployed on separate origins. Trailing slashes are
+// stripped so a configured value always matches the browser's Origin header.
+const parseOrigins = (value = "") =>
+  value
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+const configuredOrigins = parseOrigins(process.env.FRONTEND_URL);
+
+if (isProduction && configuredOrigins.length === 0) {
   throw new Error("FRONTEND_URL must be configured in production.");
 }
+
+const developmentOrigins = [
+  "http://localhost:3000",
+  "http://localhost:3001",
+];
+
+const allowedOrigins = isProduction
+  ? configuredOrigins
+  : [...new Set([...configuredOrigins, ...developmentOrigins])];
 
 // Security headers
 app.use(helmet());
@@ -31,7 +56,20 @@ app.use(helmet());
 // CORS configuration
 app.use(
   cors({
-    origin: frontendUrl || "http://localhost:3000",
+    origin: (origin, callback) => {
+      // Requests without an Origin header (server-to-server calls, curl and the
+      // optional same-origin Vercel proxy) are not subject to CORS checks.
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      const normalizedOrigin = origin.replace(/\/+$/, "");
+
+      // Rejecting with `false` omits the CORS headers and the browser blocks
+      // the response. A wildcard is never returned, which keeps credentialed
+      // requests valid.
+      return callback(null, allowedOrigins.includes(normalizedOrigin));
+    },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token"],

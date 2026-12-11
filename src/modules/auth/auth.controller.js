@@ -20,6 +20,12 @@ import {
 
 import { sendVerificationEmail } from "../../utils/email.utils.js";
 
+import {
+  AUTH_COOKIE_NAME,
+  authCookieOptions,
+  clearAuthCookieOptions,
+} from "../../config/cookie.config.js";
+
 // Email validation
 const isValidEmail = (email) => {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -249,13 +255,7 @@ export const loginUser = async (req, res) => {
 
     const token = generateToken(user);
 
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
+    res.cookie(AUTH_COOKIE_NAME, token, authCookieOptions());
 
     return res.status(200).json({
       success: true,
@@ -439,12 +439,7 @@ export const resendVerificationOtp = async (req, res) => {
 
 // Logout User
 export const logoutUser = (req, res) => {
-  res.clearCookie("token", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+  res.clearCookie(AUTH_COOKIE_NAME, clearAuthCookieOptions());
 
   return res.status(200).json({
     success: true,

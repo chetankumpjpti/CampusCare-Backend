@@ -1,7 +1,10 @@
 
 import { doubleCsrf } from "csrf-csrf";
 
-const isProduction = process.env.NODE_ENV === "production";
+import {
+  csrfCookieName,
+  csrfCookieOptions,
+} from "../config/cookie.config.js";
 
 // Validate CSRF Secret
 const getCsrfSecret = () => {
@@ -25,16 +28,9 @@ const {
   // Bind CSRF token to the logged-in user's JWT
   getSessionIdentifier: (req) => req.cookies?.token || "",
 
-  cookieName: isProduction
-    ? "__Host-csrf-token"
-    : "csrf-token",
+  cookieName: csrfCookieName(),
 
-  cookieOptions: {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: "lax",
-    path: "/",
-  },
+  cookieOptions: csrfCookieOptions(),
 });
 
 export {
