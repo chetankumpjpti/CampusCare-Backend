@@ -3,6 +3,11 @@ import Complaint from "./complaint.model.js";
 import { buildTenantFilter } from "../../utils/tenant.utils.js";
 import { logAudit } from "../audit/audit.service.js";
 import { sendComplaintAcknowledgementEmail } from "../../utils/email.utils.js";
+import {
+  notifyOfComplaintSubmitted,
+  notifyOfComplaintAssigned,
+  notifyOfComplaintStatusChanged,
+} from "../notifications/complaintNotification.producers.js";
 import mongoose from "mongoose";
 import User from "../users/user.model.js";
 import Department from "../departments/department.model.js";
@@ -44,6 +49,10 @@ export const createComplaint = async (req, res) => {
       req.user.name,
       complaint
     );
+
+    // Secondary effect of an already successful submission. The producer
+    // catches its own errors, so this can never fail the request.
+    await notifyOfComplaintSubmitted(complaint);
 
     return res.status(201).json({
       success: true,
@@ -263,7 +272,7 @@ export const getAllComplaints = async (req, res) => {
 
 
 
-// Admin - Update Complaint Status
+// College Admin / HOD - Update Complaint Status
 export const updateComplaintStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -292,10 +301,11 @@ export const updateComplaintStatus = async (req, res) => {
       });
     }
 
-    // Capture previous status, then update only within Admin's college
+    // Capture previous status and the owning department, then update only
+    // within the caller's college.
     const existingComplaint = await Complaint.findOne(
       buildTenantFilter(req, { _id: id })
-    ).select("status");
+    ).select("status departmentId");
 
     if (!existingComplaint) {
       return res.status(404).json({
@@ -304,10 +314,33 @@ export const updateComplaintStatus = async (req, res) => {
       });
     }
 
+    const updateFilter = buildTenantFilter(req, { _id: id });
+
+    // An HOD may move only complaints of the department they head. The
+    // department must live in the same college, and the id is added to the
+    // update filter so the write itself stays inside that department.
+    if (req.user.role === "hod") {
+      const hodDepartment = await Department.findOne({
+        _id: existingComplaint.departmentId,
+        collegeId: req.tenantId,
+        hodId: req.user.userId,
+        status: "active",
+      }).select("_id");
+
+      if (!hodDepartment) {
+        return res.status(403).json({
+          success: false,
+          message: "You can update complaints only from your department.",
+        });
+      }
+
+      updateFilter.departmentId = hodDepartment._id;
+    }
+
     const previousStatus = existingComplaint.status;
 
     const complaint = await Complaint.findOneAndUpdate(
-      buildTenantFilter(req, { _id: id }),
+      updateFilter,
       { status },
       { returnDocument: "after", runValidators: true }
     );
@@ -320,6 +353,10 @@ export const updateComplaintStatus = async (req, res) => {
       description: `Complaint status changed from ${previousStatus} to ${status}`,
       metadata: { from: previousStatus, to: status },
     });
+
+    // Only a real transition reaches the student; the producer also skips
+    // unchanged statuses and de-duplicates the same transition.
+    await notifyOfComplaintStatusChanged({ complaint, previousStatus });
 
     return res.status(200).json({
       success: true,
@@ -632,6 +669,14 @@ export const assignComplaint = async (req, res) => {
       },
     });
 
+    // Notify the faculty who actually received the complaint; a repeated
+    // assignment to the same faculty produces nothing.
+    await notifyOfComplaintAssigned({
+      complaint,
+      assignedToId: faculty._id,
+      previousAssignedToId: previousAssignedTo,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Complaint assigned to faculty successfully.",
@@ -767,6 +812,8 @@ export const updateFacultyComplaintStatus = async (req, res) => {
       description: `Assigned complaint status changed from ${previousStatus} to ${status}`,
       metadata: { from: previousStatus, to: status },
     });
+
+    await notifyOfComplaintStatusChanged({ complaint, previousStatus });
 
     return res.status(200).json({
       success: true,

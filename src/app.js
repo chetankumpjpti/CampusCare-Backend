@@ -16,6 +16,8 @@ import adminRoutes from "./modules/admins/admin.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
 import auditRoutes from "./modules/audit/audit.routes.js";
 
+import { parseConfiguredOrigins } from "./utils/frontendOrigin.utils.js";
+
 const app = express();
 
 const isProduction = process.env.NODE_ENV === "production";
@@ -29,13 +31,8 @@ if (isProduction) {
 // FRONTEND_URL accepts a comma-separated list so the student frontend and the
 // admin frontend can be deployed on separate origins. Trailing slashes are
 // stripped so a configured value always matches the browser's Origin header.
-const parseOrigins = (value = "") =>
-  value
-    .split(",")
-    .map((origin) => origin.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
-
-const configuredOrigins = parseOrigins(process.env.FRONTEND_URL);
+// The parser is shared with the password-reset link builder.
+const configuredOrigins = parseConfiguredOrigins(process.env.FRONTEND_URL);
 
 if (isProduction && configuredOrigins.length === 0) {
   throw new Error("FRONTEND_URL must be configured in production.");

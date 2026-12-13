@@ -5,6 +5,7 @@ import User from "../users/user.model.js";
 import College from "../colleges/college.model.js";
 import { hashPassword } from "../auth/password.utils.js";
 import { logAudit } from "../audit/audit.service.js";
+import { notifyPlatformSuperAdminsOfCollegeAdminCreated } from "../notifications/platformNotification.producers.js";
 
 // Create College Admin
 export const createAdmin = async (req, res) => {
@@ -84,6 +85,10 @@ export const createAdmin = async (req, res) => {
       description: `College Admin created for ${college.name}`,
       metadata: { collegeId: college._id },
     });
+
+    // Secondary effect of a successful creation: the producer never throws, so
+    // a notification problem cannot fail or roll back the admin account above.
+    await notifyPlatformSuperAdminsOfCollegeAdminCreated({ admin, college });
 
     return res.status(201).json({
       success: true,

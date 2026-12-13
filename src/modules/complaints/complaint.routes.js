@@ -71,11 +71,11 @@ router.post(
   assignComplaint
 );
 
-// College Admin - Update Complaint Status
+// College Admin / HOD - Update Complaint Status
 router.patch(
   "/admin/:id/status",
   authenticateUser,
-  authorizeRoles("college_admin"),
+  authorizeRoles("college_admin", "hod"),
   requireCollegeTenant,
   doubleCsrfProtection,
   updateComplaintStatus

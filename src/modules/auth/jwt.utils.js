@@ -38,6 +38,38 @@ export const generateToken = (user) => {
   );
 };
 
+// Marks a token that may only be used to finish email verification.
+// Normal session tokens never carry a scope claim, so authenticateUser can
+// reject anything that does.
+export const EMAIL_VERIFICATION_SCOPE = "email_verification";
+
+const EMAIL_VERIFICATION_EXPIRY = "15m";
+
+// Pending email-verification token.
+// Carries only the user id and a scope claim - no role and no collegeId - so
+// it can never be mistaken for, or upgraded into, a normal session.
+export const generateEmailVerificationToken = (user) => {
+  if (!user?._id) {
+    throw new Error(
+      "Valid user ID is required to generate an email verification token."
+    );
+  }
+
+  return jwt.sign(
+    {
+      userId: user._id.toString(),
+      scope: EMAIL_VERIFICATION_SCOPE,
+    },
+    getJwtSecret(),
+    {
+      expiresIn: EMAIL_VERIFICATION_EXPIRY,
+      issuer: "campuscare-api",
+      audience: "campuscare-client",
+      algorithm: "HS256",
+    }
+  );
+};
+
 // Verify JWT Token
 export const verifyToken = (token) => {
   if (typeof token !== "string" || !token.trim()) {

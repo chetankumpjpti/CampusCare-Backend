@@ -3,8 +3,9 @@ import express from "express";
 
 import { authenticateUser } from "../../middlewares/auth.middleware.js";
 import { authorizeRoles } from "../../middlewares/role.middleware.js";
-import { requireCollegeTenant } from "../../middlewares/tenant.middleware.js";
 import { doubleCsrfProtection } from "../../middlewares/csrf.middleware.js";
+
+import { requireNotificationScope } from "./notification.middleware.js";
 
 import {
   getNotifications,
@@ -17,13 +18,22 @@ const router = express.Router();
 // Authentication required
 router.use(authenticateUser);
 
-// Only college users can access notifications
+// Every signed-in role has a notification bell. College roles are limited to
+// their own college; a platform super admin is limited to platform-level
+// notifications (see requireNotificationScope).
 router.use(
-  authorizeRoles("student", "faculty", "hod", "college_admin")
+  authorizeRoles(
+    "student",
+    "faculty",
+    "hod",
+    "college_admin",
+    "platform_super_admin"
+  )
 );
 
-// Enforce college tenant isolation
-router.use(requireCollegeTenant);
+// College roles: college tenant isolation, exactly as before.
+// Platform super admin: platform scope only, never college rows.
+router.use(requireNotificationScope);
 
 // Get logged-in user's notifications
 router.get("/", getNotifications);

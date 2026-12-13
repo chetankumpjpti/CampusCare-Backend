@@ -72,6 +72,28 @@ const userSchema = new mongoose.Schema(
       select: false,
     },
 
+    // Incorrect OTP submissions for the currently issued code. Reset whenever a
+    // new code is issued and cleared once verification succeeds.
+    emailVerificationOtpAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
+
+    // Single-use password reset token. Only the SHA-256 hash is stored, and the
+    // pair is consumed atomically by the reset endpoint.
+    passwordResetTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    passwordResetExpiresAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+
     isDeleted: {
       type: Boolean,
       default: false,

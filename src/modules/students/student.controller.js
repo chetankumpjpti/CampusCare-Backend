@@ -20,6 +20,9 @@ const sendStudentVerificationOtp = async (student) => {
   student.emailVerificationOtpHash = hashEmailOtp(otp);
   student.emailVerificationOtpExpiresAt = getOtpExpiry();
 
+  // Every issued code carries a full attempt budget.
+  student.emailVerificationOtpAttempts = 0;
+
   await student.save();
 
   try {
@@ -307,6 +310,7 @@ export const updateStudent = async (req, res) => {
         student.isEmailVerified = false;
         student.emailVerificationOtpHash = null;
         student.emailVerificationOtpExpiresAt = null;
+        student.emailVerificationOtpAttempts = 0;
 
         emailChanged = true;
       }

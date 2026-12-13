@@ -2,6 +2,10 @@
 import mongoose from "mongoose";
 import College from "./college.model.js";
 import { logAudit } from "../audit/audit.service.js";
+import {
+  notifyPlatformSuperAdminsOfCollegeCreated,
+  notifyPlatformSuperAdminsOfCollegeStatusChanged,
+} from "../notifications/platformNotification.producers.js";
 
 // Allowed college statuses
 const ALLOWED_STATUSES = ["active", "inactive", "suspended"];
@@ -66,6 +70,10 @@ export const createCollege = async (req, res) => {
       description: `College created with code ${normalizedCode}`,
       metadata: { code: normalizedCode },
     });
+
+    // Secondary effect of a successful creation: the producer never throws, so
+    // a notification problem cannot fail or roll back the creation above.
+    await notifyPlatformSuperAdminsOfCollegeCreated(college);
 
     return res.status(201).json({
       success: true,
@@ -295,6 +303,13 @@ export const updateCollegeStatus = async (req, res) => {
       });
     }
 
+    // Read-only: the previous status lets the notification describe an actual
+    // transition. A missing college is still reported by the update below.
+    const currentCollege = await College.findOne({
+      _id: id,
+      isDeleted: { $ne: true },
+    }).select("status");
+
     const college = await College.findOneAndUpdate(
       {
         _id: id,
@@ -323,6 +338,13 @@ export const updateCollegeStatus = async (req, res) => {
       targetName: college.name,
       description: `College status changed to ${status}`,
       metadata: { to: status },
+    });
+
+    // Secondary effect of a successful status change; only a real transition
+    // produces a notification.
+    await notifyPlatformSuperAdminsOfCollegeStatusChanged({
+      college,
+      previousStatus: currentCollege?.status ?? null,
     });
 
     return res.status(200).json({

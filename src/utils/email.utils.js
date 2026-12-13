@@ -1,6 +1,8 @@
 
 import nodemailer from "nodemailer";
 
+import { buildPasswordResetLink } from "./passwordResetLink.utils.js";
+
 const emailUser = process.env.EMAIL_USER;
 const emailPassword = process.env.EMAIL_APP_PASSWORD;
 
@@ -33,6 +35,42 @@ export const sendVerificationEmail = async (email, name, otp) => {
     });
   } catch (error) {
     console.error("Email Sending Error:", error.message);
+    throw error;
+  }
+};
+
+// Password Reset Email
+// The raw token only ever travels through this message; it is never returned by
+// the API and never logged.
+export const sendPasswordResetEmail = async (email, name, token) => {
+  // Built before the transport is used: a broken origin configuration must
+  // surface as a clear server-side error, never as an email nobody can open.
+  const resetLink = buildPasswordResetLink(token);
+
+  try {
+    return await transporter.sendMail({
+      from: `"CampusCare AI" <${emailUser}>`,
+      to: email,
+      subject: "Reset Your CampusCare AI Password",
+      html: `
+        <div style="font-family: Arial, sans-serif; padding: 20px;">
+          <h2>Hello, ${name}!</h2>
+          <p>We received a request to reset your CampusCare AI password.</p>
+          <p>Click the button below to choose a new password:</p>
+          <p style="margin: 24px 0;">
+            <a href="${resetLink}"
+              style="background-color: #174a91; color: #ffffff; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: bold;">
+              Reset my password
+            </a>
+          </p>
+          <p>This link is valid for 15 minutes and can be used only once.</p>
+          <p>If you did not request this, you can safely ignore this email - your
+          password will not change.</p>
+        </div>
+      `,
+    });
+  } catch (error) {
+    console.error("Password Reset Email Error:", error.message);
     throw error;
   }
 };
