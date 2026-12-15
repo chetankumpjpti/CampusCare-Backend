@@ -1,5 +1,6 @@
 
 import Complaint from "./complaint.model.js";
+import ComplaintIdempotency from "./complaintIdempotency.model.js";
 import { buildTenantFilter } from "../../utils/tenant.utils.js";
 import { logAudit } from "../audit/audit.service.js";
 import { sendComplaintAcknowledgementEmail } from "../../utils/email.utils.js";
@@ -24,6 +25,57 @@ export const createComplaint = async (req, res) => {
       });
     }
 
+    // --- Idempotency check -------------------------------------------
+    // The client may send `x-idempotency-key` (a UUID it generated once
+    // per form render.  On a retry with the same key we look up the record
+    // in the ComplaintIdempotency collection and return the original
+    // complaint without creating a duplicate.  Requests that omit the
+    // header are processed normally.
+    //
+    // Using ?? so that an empty-string header value stays a string and is
+    // caught by validation, rather than being coerced to null by ||.
+    const rawKey = req.headers["x-idempotency-key"] ?? null;
+    const IDEMPOTENCY_KEY_MAX_LENGTH = 128;
+
+    // rawKey is null when the header is absent, a string (possibly empty)
+    // when it is present.
+    if (rawKey !== null) {
+      if (
+        typeof rawKey !== "string" ||
+        rawKey.trim().length === 0 ||
+        rawKey.length > IDEMPOTENCY_KEY_MAX_LENGTH
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid idempotency key.",
+        });
+      }
+
+      const trimmedKey = rawKey.trim();
+
+      // Look up an existing idempotency record for this student + key.
+      const idemRecord = await ComplaintIdempotency.findOne({
+        studentId: req.user.userId,
+        idempotencyKey: trimmedKey,
+      });
+
+      if (idemRecord) {
+        const existing = await Complaint.findById(idemRecord.complaintId);
+        if (existing) {
+          // 200 (not 201) signals "already created — returning the original".
+          // The client treats any 2xx as success.
+          return res.status(200).json({
+            success: true,
+            message: "Complaint already submitted (idempotent response).",
+            complaint: existing,
+          });
+        }
+        // The idempotency record exists but the complaint was deleted.
+        // Fall through and create a new one (the old key is now stale).
+      }
+    }
+    // -----------------------------------------------------------------
+
     const complaint = await Complaint.create({
       title,
       description,
@@ -32,6 +84,29 @@ export const createComplaint = async (req, res) => {
       collegeId: req.tenantId,
       departmentId: req.user.departmentId || null,
     });
+
+    // Record the idempotency key now that the complaint has been created.
+    // A race condition where two concurrent requests with the same key both
+    // pass the lookup above is handled by the unique index on
+    // ComplaintIdempotency: the second insert will throw E11000, but the
+    // first complaint is already saved and will be returned on the next retry.
+    if (rawKey !== null) {
+      await ComplaintIdempotency.create({
+        studentId: req.user.userId,
+        idempotencyKey: rawKey.trim(),
+        complaintId: complaint._id,
+      }).catch((err) => {
+        // Duplicate key on a concurrent retry is harmless here — the
+        // complaint was already created above.  Any other error is logged
+        // but must not roll back the successful complaint creation.
+        if (err?.code !== 11000) {
+          console.error(
+            "ComplaintIdempotency record creation failed (non-fatal):",
+            err.message
+          );
+        }
+      });
+    }
 
     logAudit(req, {
       action: "complaint.create",
@@ -42,13 +117,18 @@ export const createComplaint = async (req, res) => {
       metadata: { category: complaint.category },
     });
 
-    // Fire-safe acknowledgement email: helper catches its own errors
-    // and never throws, so a delivery failure cannot fail this request.
-    await sendComplaintAcknowledgementEmail(
+    // Fire-and-forget: dispatch the acknowledgement email after the complaint
+    // is already saved and the response is about to be sent.  An SMTP failure
+    // must never block the student's request or return a non-201 status.
+    // The helper's own catch block logs the error; this .catch() is a
+    // belt-and-suspenders guard for any unexpected rejection that escapes it.
+    sendComplaintAcknowledgementEmail(
       req.user.email,
       req.user.name,
       complaint
-    );
+    ).catch((err) => {
+      console.error("Complaint Acknowledgement Email Error (unhandled):", err.message);
+    });
 
     // Secondary effect of an already successful submission. The producer
     // catches its own errors, so this can never fail the request.

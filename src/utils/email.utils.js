@@ -15,6 +15,13 @@ const transporter = nodemailer.createTransport({
     user: emailUser,
     pass: emailPassword,
   },
+  // Hard timeouts so a broken SMTP configuration surfaces in seconds rather
+  // than the nodemailer defaults of 2 min (connectionTimeout) / 10 min
+  // (socketTimeout).  Without these, any awaited sendMail() call could hang
+  // long enough for Render to kill the request and return a 502 to the client.
+  connectionTimeout: 5_000,   // TCP connect: 5 s
+  greetingTimeout:   5_000,   // SMTP EHLO greeting: 5 s
+  socketTimeout:    10_000,   // idle socket: 10 s
 });
 
 export const sendVerificationEmail = async (email, name, otp) => {

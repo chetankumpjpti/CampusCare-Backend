@@ -97,16 +97,24 @@ export const registerStudent = async (app, {
     .post("/api/auth/register")
     .send({ name, email, password, collegeId: String(collegeId) });
 
-export const createComplaint = async (agent, csrfToken, overrides = {}) =>
-  agent
+export const createComplaint = async (agent, csrfToken, overrides = {}, idempotencyKey = null) => {
+  const req = agent
     .post("/api/complaints")
-    .set("x-csrf-token", csrfToken)
-    .send({
-      title: "Broken projector",
-      description: "The projector in room 4 stopped working this morning.",
-      category: "classroom",
-      ...overrides,
-    });
+    .set("x-csrf-token", csrfToken);
+
+  // Send the header whenever the caller passes any non-null value, including
+  // empty string (so the empty-string rejection test can reach the server).
+  if (idempotencyKey !== null) {
+    req.set("x-idempotency-key", idempotencyKey);
+  }
+
+  return req.send({
+    title: "Broken projector",
+    description: "The projector in room 4 stopped working this morning.",
+    category: "classroom",
+    ...overrides,
+  });
+};
 
 export const createAuditLog = async (collegeId, actorId, overrides = {}) =>
   AuditLog.create({
