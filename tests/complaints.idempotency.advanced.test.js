@@ -275,4 +275,73 @@ describe("concurrency — two simultaneous requests with the same key", () => {
     expect(second.body.complaint._id).toBe(first.body.complaint._id);
     expect(await Complaint.countDocuments({})).toBe(1);
   });
+
+  test("race window: second concurrent request that escaped the lookup creates a complaint with no idempotency record", async () => {
+    // This test forces the race: we intercept ComplaintIdempotency.findOne to
+    // always return null for both concurrent requests, then let both proceed to
+    // Complaint.create.  The unique index prevents a second idempotency record,
+    // but the second complaint IS persisted with no record pointing to it.
+    // This documents exactly what happens during the race window.
+    const { student } = await seedWorld();
+    const { agent, csrfToken } = await loginWithCsrf(app, student.email);
+    const key = randomUUID();
+
+    // Force both concurrent lookups to miss (simulating true race window).
+    const originalFindOne = ComplaintIdempotency.findOne.bind(ComplaintIdempotency);
+    ComplaintIdempotency.findOne = async (...args) => null;
+
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const [first, second] = await Promise.all([
+        withKey(agent, csrfToken, key, {
+          title: "Race complaint A",
+          description: "First concurrent request, lookup was forced to miss.",
+          category: "library",
+        }),
+        withKey(agent, csrfToken, key, {
+          title: "Race complaint B",
+          description: "Second concurrent request, lookup was also forced to miss.",
+          category: "library",
+        }),
+      ]);
+
+      // Restore before assertions so counts are accurate.
+      ComplaintIdempotency.findOne = originalFindOne;
+
+      // Both requests created a complaint (lookup was mocked to miss).
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      const complaintCount = await Complaint.countDocuments({});
+      expect(complaintCount).toBe(2); // two complaints — the race-window duplicate
+
+      // But the unique index on ComplaintIdempotency ensures only ONE record exists.
+      const idemCount = await ComplaintIdempotency.countDocuments({ idempotencyKey: key });
+      expect(idemCount).toBe(1); // unique index held; second insert was rejected (E11000)
+
+      // The second complaint has no idempotency record pointing to it — it is "leaked".
+      const idemRecord = await ComplaintIdempotency.findOne({ idempotencyKey: key });
+      const complaints = await Complaint.find({}).sort({ createdAt: 1 });
+      const recordedId = idemRecord.complaintId.toString();
+      expect(complaints.some((c) => c._id.toString() === recordedId)).toBe(true);
+      // Exactly one complaint is unrecorded (the leaked duplicate).
+      const unrecordedCount = complaints.filter(
+        (c) => c._id.toString() !== recordedId
+      ).length;
+      expect(unrecordedCount).toBe(1);
+
+      // This is the documented limitation — not hidden, not surprising.
+      // A subsequent retry with the same key returns the RECORDED complaint
+      // and does not create a third.
+      await new Promise((r) => setTimeout(r, 30)); // let idempotency record settle
+      const { agent: a2, csrfToken: t2 } = await loginWithCsrf(app, student.email);
+      const retry = await withKey(a2, t2, key);
+      expect(retry.status).toBe(200); // idempotent replay
+      expect(await Complaint.countDocuments({})).toBe(2); // no third complaint
+
+    } finally {
+      ComplaintIdempotency.findOne = originalFindOne;
+      errorSpy.mockRestore();
+    }
+  });
 });
