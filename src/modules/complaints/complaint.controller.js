@@ -715,8 +715,20 @@ export const assignComplaint = async (req, res) => {
       }
     }
 
-    // Faculty and complaint must belong to the same department.
+    // Faculty and complaint must belong to the same department — but only
+    // when a HOD is assigning.  A college_admin may assign any active
+    // same-college faculty to any complaint in their college; the admin
+    // has visibility across all departments and the faculty's department is
+    // updated to match the assignment (line below: complaint.departmentId =
+    // faculty.departmentId), so the complaint ends up correctly scoped.
+    //
+    // For HODs the check is implicit: the HOD guard above already ensures the
+    // complaint belongs to the HOD's own department, and the faculty selected
+    // from the UI comes from the same department, so the mismatch cannot occur
+    // in normal usage. The explicit check below is left for HOD as a safety
+    // net but skipped for college_admin to allow cross-department assignment.
     if (
+      req.user.role === "hod" &&
       complaint.departmentId &&
       complaint.departmentId.toString() !== faculty.departmentId.toString()
     ) {
