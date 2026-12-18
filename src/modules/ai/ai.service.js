@@ -2,8 +2,37 @@ const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
 
 const AI_MODEL = process.env.AI_MODEL || "llama3.2:3b";
 
+// Groq configuration — used in production when GROQ_API_KEY is set.
+// If GROQ_API_KEY is absent, the service falls back to Ollama (local dev).
+//
+// Endpoint: OpenAI-compatible chat completions.
+// Model: llama-3.1-8b-instant — production tier on GroqCloud, 131k context,
+//        comparable in capability to llama3.2:3b used locally with Ollama.
+//
+// IMPORTANT: GROQ_MODEL and GROQ_ENDPOINT are static, but GROQ_API_KEY is
+// intentionally read from process.env at call time (not cached at module load).
+// This means:
+//   • Tests can toggle the provider between suites by setting/deleting the env var.
+//   • Production secrets can be rotated without a process restart (Render).
+//   • The key is never stored in a module-level constant that could be leaked.
+const GROQ_MODEL    = process.env.GROQ_MODEL    || "llama-3.1-8b-instant";
+const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+
+// Read the key at call time — never at module load time.
+const getGroqApiKey = () => process.env.GROQ_API_KEY || "";
+
+// Use Groq when an API key is configured; fall back to Ollama for local dev.
+const useGroq = () => {
+  const key = getGroqApiKey();
+  return typeof key === "string" && key.trim().length > 0;
+};
+
 // 10 minutes timeout — research mode generates long responses on CPU-based Ollama
 const REQUEST_TIMEOUT = 600000;
+
+// Groq is a remote API — a much shorter timeout is appropriate.
+// 60 s covers large prompts with RAG context; well inside Render's proxy limit.
+const GROQ_REQUEST_TIMEOUT = 60000;
 
 const MAX_PROMPT_LENGTH = 2000;
 
@@ -155,6 +184,73 @@ const getOllamaEndpoint = () => {
   }
 };
 
+// ---------------------------------------------------------------------------
+// Groq provider — OpenAI-compatible chat/completions
+// ---------------------------------------------------------------------------
+
+/**
+ * Call the Groq chat completions API.
+ *
+ * The request schema is OpenAI-compatible:
+ *   POST https://api.groq.com/openai/v1/chat/completions
+ *   Authorization: Bearer <GROQ_API_KEY>
+ *
+ * The response schema is also OpenAI-compatible:
+ *   { choices: [{ message: { content: "..." } }], model: "..." }
+ *
+ * API key is read from the environment and is never logged.
+ */
+const callGroq = async (messages, signal) => {
+  const model = typeof GROQ_MODEL === "string" && GROQ_MODEL.trim()
+    ? GROQ_MODEL.trim()
+    : "llama-3.1-8b-instant";
+
+  const response = await fetch(GROQ_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type":  "application/json",
+      "Authorization": `Bearer ${getGroqApiKey().trim()}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      stream: false,
+      temperature: 0.2,
+      top_p: 0.8,
+      max_tokens: 1024,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    // Read a small excerpt of the error body for diagnostics.
+    // The body never contains the API key, only an error code/message.
+    const errBody = await response.text().catch(() => "");
+    console.error("Groq HTTP Error:", {
+      status: response.status,
+      body: errBody.slice(0, 400),
+    });
+    throw new Error("AI_PROVIDER_ERROR");
+  }
+
+  const data = await response.json();
+
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("Invalid AI response received.");
+  }
+
+  return {
+    success: true,
+    response: content.trim(),
+    model: typeof data.model === "string" ? data.model : model,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Ollama provider
+// ---------------------------------------------------------------------------
+
 // Sanitize conversation history
 const sanitizeConversationHistory = (history) => {
   if (!Array.isArray(history)) {
@@ -253,7 +349,11 @@ export const generateAIResponse = async (
   }
 
   if (typeof AI_MODEL !== "string" || !AI_MODEL.trim()) {
-    throw new Error("AI model configuration is invalid.");
+    // Only Ollama uses AI_MODEL; Groq has its own GROQ_MODEL constant.
+    // Allow Groq path even when AI_MODEL is misconfigured.
+    if (!useGroq()) {
+      throw new Error("AI model configuration is invalid.");
+    }
   }
 
   const safeResearchSources = Array.isArray(researchSources)
@@ -387,20 +487,30 @@ OUTPUT REQUIREMENTS:
     },
   ];
 
-  const controller = new AbortController();
+  // Choose provider: Groq (production) or Ollama (local dev / fallback).
+  const provider    = useGroq() ? "groq" : "ollama";
+  const timeoutMs   = useGroq() ? GROQ_REQUEST_TIMEOUT : REQUEST_TIMEOUT;
 
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, REQUEST_TIMEOUT);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => { controller.abort(); }, timeoutMs);
+
+  console.log("CampusCare AI Request:", {
+    provider,
+    model: provider === "groq" ? GROQ_MODEL : AI_MODEL,
+    promptLength: cleanPrompt.length,
+    historyMessages: messages.length - 2,
+    knowledgeContextLength: documentContext.length,
+    researchContextLength: researchContext.length,
+    // API keys are never logged
+  });
 
   try {
-    console.log("CampusCare AI Request:", {
-      model: AI_MODEL,
-      promptLength: cleanPrompt.length,
-      historyMessages: messages.length - 2,
-      knowledgeContextLength: documentContext.length,
-      researchContextLength: researchContext.length,
-    });
+    if (provider === "groq") {
+      return await callGroq(messages, controller.signal);
+    }
+
+    // ---- Ollama path -------------------------------------------------------
+    const endpoint = getOllamaEndpoint();
 
     const response = await fetch(endpoint, {
       method: "POST",
@@ -445,10 +555,11 @@ OUTPUT REQUIREMENTS:
     });
 
     return validateAIResponse(data);
+    // -------------------------------------------------------------------------
+
   } catch (error) {
     if (error.name === "AbortError") {
-      console.error("Ollama request exceeded timeout.");
-
+      console.error(`${provider} request exceeded timeout (${timeoutMs}ms).`);
       throw new Error("AI response timed out. Please try again.");
     }
 
@@ -456,11 +567,13 @@ OUTPUT REQUIREMENTS:
       throw new Error("AI provider request failed. Please try again.");
     }
 
-    console.error("AI Service Error:", error);
+    console.error("AI Service Error:", error.message);
 
-    throw new Error(
-      "Unable to connect to AI service. Please ensure Ollama is running.",
-    );
+    const userFacingMessage = provider === "groq"
+      ? "Unable to reach AI service. Please try again later."
+      : "Unable to connect to AI service. Please ensure Ollama is running.";
+
+    throw new Error(userFacingMessage);
   } finally {
     clearTimeout(timeout);
   }
